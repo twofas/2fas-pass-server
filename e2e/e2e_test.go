@@ -159,6 +159,23 @@ func TestNotifications(t *testing.T) {
 	}
 }
 
+// TestNotificationWithFCMToken relies on the server using the fake push client, which accepts every message.
+func TestNotificationWithFCMToken(t *testing.T) {
+	t.Parallel()
+
+	deviceID := uuid.NewString()
+	notificationID, fcmStatus := mustCreateNotificationWithToken(
+		t, map[string]string{"key": "value"}, deviceID, "fcm-token")
+	if fcmStatus != "success" {
+		t.Fatalf("Expected fcmStatus %q, got %q", "success", fcmStatus)
+	}
+
+	notifs := mustListNotifications(t, deviceID)
+	if len(notifs) != 1 || notifs[0].ID != notificationID {
+		t.Fatalf("Expected notification %q, got %v", notificationID, notifs)
+	}
+}
+
 func mustListNotifications(t *testing.T, deviceID string) []notification {
 	t.Helper()
 
@@ -180,12 +197,27 @@ func mustListNotifications(t *testing.T, deviceID string) []notification {
 func mustCreateNotification(t *testing.T, data map[string]string, deviceID string) string {
 	t.Helper()
 
+	notificationID, fcmStatus := mustCreateNotificationWithToken(t, data, deviceID, "" /* fcmToken */)
+	if fcmStatus != "skipped" {
+		t.Fatalf("Expected fcmStatus %q, got %q", "skipped", fcmStatus)
+	}
+	return notificationID
+}
+
+// mustCreateNotificationWithToken creates notification and returns its id and the status of the push message.
+func mustCreateNotificationWithToken(
+	t *testing.T, data map[string]string, deviceID, fcmToken string,
+) (string, string) {
+	t.Helper()
+
 	payload := struct {
 		Data     map[string]string `json:"data"`
 		DeviceID string            `json:"deviceId"`
+		FcmToken string            `json:"fcmToken,omitempty"`
 	}{
 		Data:     data,
 		DeviceID: deviceID,
+		FcmToken: fcmToken,
 	}
 	bb, err := json.Marshal(payload)
 	if err != nil {
@@ -204,11 +236,12 @@ func mustCreateNotification(t *testing.T, data map[string]string, deviceID strin
 	}
 	responsePayload := struct {
 		NotificationID string `json:"notificationId"`
+		FCMStatus      string `json:"fcmStatus"`
 	}{}
 	if err := json.NewDecoder(resp.Body).Decode(&responsePayload); err != nil {
 		t.Fatal("Failed to decode response", err)
 	}
-	return responsePayload.NotificationID
+	return responsePayload.NotificationID, responsePayload.FCMStatus
 }
 
 func mustDeleteNotification(t *testing.T, deviceID, notificationID string) {
