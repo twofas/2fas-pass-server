@@ -118,7 +118,9 @@ func (h *NotificationHandler) sendPushAndEnqueueOnError(
 	h.writeAddResponse(writer, n)
 }
 
-func (h *NotificationHandler) handlePushError(writer http.ResponseWriter, deviceID string, n notif.Notification, err error) {
+func (h *NotificationHandler) handlePushError(
+	writer http.ResponseWriter, deviceID string, n notif.Notification, err error,
+) {
 	var fcmErr fcm.Error
 	if !errors.As(err, &fcmErr) {
 		writeFCMError(h.Logger, writer, err)
@@ -129,7 +131,6 @@ func (h *NotificationHandler) handlePushError(writer http.ResponseWriter, device
 	n.FCMError = new(makeFCMErrorPayload(h.Logger, err, fcmErr))
 	h.enqueue(deviceID, n)
 	h.writeAddResponse(writer, n)
-	return
 }
 
 func (h *NotificationHandler) send(msg *messaging.Message) error {
@@ -310,6 +311,9 @@ func writeFCMError(logger *slog.Logger, w http.ResponseWriter, err error) {
 		return
 	}
 	if !isInvalidRequestFCMError(fcmErr.Typ) {
+		logger.Error(pushFailedMessage,
+			slog.Any("error", err),
+			slog.String("fcm_error_type", string(fcmErr.Typ)))
 		writeError(logger, w, http.StatusInternalServerError, pushFailedMessage)
 		return
 	}
