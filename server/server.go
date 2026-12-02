@@ -185,10 +185,11 @@ func serveTime(writer http.ResponseWriter, _ *http.Request) {
 }
 
 type PushToMobileRequest struct {
-	FCMToken      string            `json:"fcmToken"`
-	FCMTargetType string            `json:"fcmTargetType"`
-	DeviceID      string            `json:"deviceId"`
-	Data          map[string]string `json:"data"`
+	FCMToken         string            `json:"fcmToken"`
+	FCMTargetType    string            `json:"fcmTargetType"`
+	DeviceID         string            `json:"deviceId"`
+	Data             map[string]string `json:"data"`
+	QueueOnPushError bool              `json:"queueOnPushError"`
 }
 
 func writeError(logger *slog.Logger, w http.ResponseWriter, status int, msg string) {
