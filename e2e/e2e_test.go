@@ -123,36 +123,89 @@ func TestBrowserTriesConnectTwice(t *testing.T) {
 }
 
 type notification struct {
-	ID   string            `json:"id,omitempty"`
-	Data map[string]string `json:"data,omitempty"`
+	ID        string            `json:"id,omitempty"`
+	Data      map[string]string `json:"data,omitempty"`
+	ExpiresAt time.Time         `json:"expiresAt"`
+	FCMStatus string            `json:"fcmStatus"`
+	FCMError  json.RawMessage   `json:"fcmError"`
 }
 
 type notifications struct {
 	Notifications []notification `json:"notifications"`
 }
 
+type createNotificationResponse struct {
+	NotificationID string          `json:"notificationId"`
+	FCMStatus      string          `json:"fcmStatus"`
+	FCMError       json.RawMessage `json:"fcmError"`
+}
+
+// TestNotifications relies on the server using the fake push client, which accepts every push message.
 func TestNotifications(t *testing.T) {
 	t.Parallel()
 
-	data := map[string]string{
-		"key": "value",
+	tests := []struct {
+		name              string
+		fcmToken          string
+		expectedFCMStatus string
+	}{
+		{
+			name:              "without fcm token",
+			expectedFCMStatus: "skipped",
+		},
+		{
+			name:              "with fcm token",
+			fcmToken:          "fcm-token",
+			expectedFCMStatus: "success",
+		},
 	}
-	deviceID := uuid.NewString()
 
-	notificationID := mustCreateNotification(t, data, deviceID)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			testNotification(t, tc.fcmToken, tc.expectedFCMStatus)
+		})
+	}
+}
+
+// testNotification creates a notification, checks all fields of the responses, and deletes the notification.
+func testNotification(t *testing.T, fcmToken, expectedFCMStatus string) {
+	t.Helper()
+
+	deviceID := uuid.NewString()
+	created := mustCreateNotification(t, map[string]string{"key": "value"}, deviceID, fcmToken)
+	if created.NotificationID == "" {
+		t.Fatal("Expected notificationId in the response")
+	}
+	if created.FCMStatus != expectedFCMStatus {
+		t.Fatalf("Expected fcmStatus %q, got %q", expectedFCMStatus, created.FCMStatus)
+	}
+	if created.FCMError != nil {
+		t.Fatalf("Expected no fcmError, got %s", created.FCMError)
+	}
 
 	notifs := mustListNotifications(t, deviceID)
+	if len(notifs) != 1 {
+		t.Fatalf("Expected 1 notification, got %v", notifs)
+	}
+	if !notifs[0].ExpiresAt.After(time.Now()) {
+		t.Fatalf("Expected expiresAt in the future, got %s", notifs[0].ExpiresAt)
+	}
 	expectedResult := []notification{
 		{
-			ID:   notificationID,
-			Data: data,
+			ID: created.NotificationID,
+			// The server adds the notification id to the data, whether or not it sends a push message.
+			Data:      map[string]string{"key": "value", "notificationId": created.NotificationID},
+			ExpiresAt: notifs[0].ExpiresAt,
+			FCMStatus: expectedFCMStatus,
 		},
 	}
 	if diff := cmp.Diff(expectedResult, notifs); diff != "" {
 		t.Fatalf("Unexpected data:\n%s", diff)
 	}
 
-	mustDeleteNotification(t, deviceID, notificationID)
+	mustDeleteNotification(t, deviceID, created.NotificationID)
 	notifs = mustListNotifications(t, deviceID)
 	if diff := cmp.Diff([]notification{}, notifs); diff != "" {
 		t.Fatalf("Unexpected data:\n%s", diff)
@@ -177,15 +230,19 @@ func mustListNotifications(t *testing.T, deviceID string) []notification {
 	return notificationResponsePayload.Notifications
 }
 
-func mustCreateNotification(t *testing.T, data map[string]string, deviceID string) string {
+func mustCreateNotification(
+	t *testing.T, data map[string]string, deviceID, fcmToken string,
+) createNotificationResponse {
 	t.Helper()
 
 	payload := struct {
 		Data     map[string]string `json:"data"`
 		DeviceID string            `json:"deviceId"`
+		FcmToken string            `json:"fcmToken,omitempty"`
 	}{
 		Data:     data,
 		DeviceID: deviceID,
+		FcmToken: fcmToken,
 	}
 	bb, err := json.Marshal(payload)
 	if err != nil {
@@ -202,13 +259,11 @@ func mustCreateNotification(t *testing.T, data map[string]string, deviceID strin
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("Expected status 200, got %d", resp.StatusCode)
 	}
-	responsePayload := struct {
-		NotificationID string `json:"notificationId"`
-	}{}
+	responsePayload := createNotificationResponse{}
 	if err := json.NewDecoder(resp.Body).Decode(&responsePayload); err != nil {
 		t.Fatal("Failed to decode response", err)
 	}
-	return responsePayload.NotificationID
+	return responsePayload
 }
 
 func mustDeleteNotification(t *testing.T, deviceID, notificationID string) {
