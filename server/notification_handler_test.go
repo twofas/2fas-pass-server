@@ -40,9 +40,9 @@ func (c *stubFCMClient) Send(context.Context, *messaging.Message) (fcm.Response,
 // addNotificationResponse is the body of the response.
 type addNotificationResponse struct {
 	// NotificationID is random, so test cases don't set it.
-	NotificationID string           `json:"notificationId"`
-	FCMStatus      string           `json:"fcmStatus"`
-	FCMError       *fcmErrorPayload `json:"fcmError"`
+	NotificationID string          `json:"notificationId"`
+	FCMStatus      string          `json:"fcmStatus"`
+	FCMError       *notif.FCMError `json:"fcmError"`
 	// Fields of the error body returned when the notification isn't queued.
 	Error             string `json:"error"`
 	FirebaseError     string `json:"firebaseError"`
@@ -61,12 +61,12 @@ func TestNotificationHandlerAdd(t *testing.T) { //nolint:funlen // This is a tab
 
 	const deviceID = "device-1"
 
-	invalidRequestError := &fcmErrorPayload{
+	invalidRequestError := &notif.FCMError{
 		Error:             "Invalid request: failed to send push message",
 		FirebaseError:     "firebase says no",
 		FirebaseErrorCode: "UNREGISTERED",
 	}
-	hiddenError := &fcmErrorPayload{
+	hiddenError := &notif.FCMError{
 		Error:             "Failed to send push message",
 		FirebaseError:     "internal error",
 		FirebaseErrorCode: "INTERNAL",

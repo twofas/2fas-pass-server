@@ -163,9 +163,9 @@ func (h *NotificationHandler) enqueue(deviceID string, n notif.Notification) {
 // writeAddResponse writes the response for the queued notification n.
 func (h *NotificationHandler) writeAddResponse(writer http.ResponseWriter, n notif.Notification) {
 	response := struct {
-		NotificationID string           `json:"notificationId"`
-		FCMStatus      string           `json:"fcmStatus"`
-		FCMError       *fcmErrorPayload `json:"fcmError,omitempty"`
+		NotificationID string          `json:"notificationId"`
+		FCMStatus      string          `json:"fcmStatus"`
+		FCMError       *notif.FCMError `json:"fcmError,omitempty"`
 	}{
 		NotificationID: n.ID,
 		FCMStatus:      n.FCMStatus,
@@ -277,11 +277,6 @@ func validatePushToMobileRequest(req PushToMobileRequest) error {
 	return nil
 }
 
-// fcmErrorPayload describes a failed push. It is used as the body of an error response and,
-// for a notification queued despite the failed push, as the fcmError field of both the response
-// and the queued notification.
-type fcmErrorPayload = notif.FCMError
-
 func isInvalidRequestFCMError(typ fcm.ErrorType) bool {
 	switch typ { //nolint:exhaustive // There is a default case.
 	case fcm.ErrorInvalidArgument, fcm.ErrorSenderIDMismatch, fcm.ErrorUnregistered:
@@ -293,9 +288,9 @@ func isInvalidRequestFCMError(typ fcm.ErrorType) bool {
 
 // makeFCMErrorPayload returns the payload describing fcmErr to the client.
 // Errors which aren't caused by the request are logged and hidden behind a generic payload.
-func makeFCMErrorPayload(logger *slog.Logger, err error, fcmErr fcm.Error) fcmErrorPayload {
+func makeFCMErrorPayload(logger *slog.Logger, err error, fcmErr fcm.Error) notif.FCMError {
 	if isInvalidRequestFCMError(fcmErr.Typ) {
-		return fcmErrorPayload{
+		return notif.FCMError{
 			Error:             "Invalid request: failed to send push message",
 			FirebaseError:     fcmErr.Error(),
 			FirebaseErrorCode: string(fcmErr.Typ),
@@ -304,7 +299,7 @@ func makeFCMErrorPayload(logger *slog.Logger, err error, fcmErr fcm.Error) fcmEr
 	logger.Error(pushFailedMessage,
 		slog.Any("error", err),
 		slog.String("fcm_error_type", string(fcmErr.Typ)))
-	return fcmErrorPayload{
+	return notif.FCMError{
 		Error:             pushFailedMessage,
 		FirebaseError:     "internal error",
 		FirebaseErrorCode: string(fcm.ErrorInternalError),
