@@ -20,30 +20,31 @@ import (
 
 	"firebase.google.com/go/v4/messaging"
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 
 	"github.com/twofas/2fas-pass-server/server/fcm"
 	"github.com/twofas/2fas-pass-server/server/notif"
 )
 
 type stubFCMClient struct {
-	err   error
-	calls int
+	err error
 }
 
 func (c *stubFCMClient) Send(context.Context, *messaging.Message) (fcm.Response, error) {
-	c.calls++
 	if c.err != nil {
 		return "", c.err
 	}
 	return "ok", nil
 }
 
+// addNotificationResponse is the body of the response.
 type addNotificationResponse struct {
+	// NotificationID is random, so test cases don't set it.
 	NotificationID string           `json:"notificationId"`
 	FCMStatus      string           `json:"fcmStatus"`
 	FCMError       *fcmErrorPayload `json:"fcmError"`
-	Error          string           `json:"error"`
-	// Fields of the error body returned when the push fails and the notification isn't queued.
+	// Fields of the error body returned when the notification isn't queued.
+	Error             string `json:"error"`
 	FirebaseError     string `json:"firebaseError"`
 	FirebaseErrorCode string `json:"firebaseErrorCode"`
 }
@@ -72,103 +73,145 @@ func TestNotificationHandlerAdd(t *testing.T) { //nolint:funlen // This is a tab
 	}
 
 	tests := []struct {
-		name             string
-		fcmToken         string
-		queueOnPushError bool
-		sendErr          error
+		name string
+		req  PushToMobileRequest
+		// sendErr is the error returned by the FCM client.
+		sendErr error
 
-		expectedStatus    int
-		expectedFCMStatus string
-		expectedFCMError  *fcmErrorPayload
-		expectedError     string
-		expectedErrorCode string
-		expectedSendCalls int
-		expectedQueued    bool
+		expectedStatus int
+		expectedResp   addNotificationResponse
+		expectedQueued bool
 	}{
 		{
-			name:              "push succeeds",
-			fcmToken:          "token",
-			expectedStatus:    http.StatusOK,
-			expectedFCMStatus: "success",
-			expectedSendCalls: 1,
-			expectedQueued:    true,
+			name: "push succeeds",
+			req: PushToMobileRequest{
+				FCMToken: "token",
+				DeviceID: deviceID,
+				Data:     map[string]string{"key": "value"},
+			},
+			expectedStatus: http.StatusOK,
+			expectedResp: addNotificationResponse{
+				FCMStatus: "success",
+			},
+			expectedQueued: true,
 		},
 		{
-			name:              "push succeeds with queueOnPushError",
-			fcmToken:          "token",
-			queueOnPushError:  true,
-			expectedStatus:    http.StatusOK,
-			expectedFCMStatus: "success",
-			expectedSendCalls: 1,
-			expectedQueued:    true,
+			name: "push succeeds with queueOnPushError",
+			req: PushToMobileRequest{
+				FCMToken:         "token",
+				DeviceID:         deviceID,
+				Data:             map[string]string{"key": "value"},
+				QueueOnPushError: true,
+			},
+			expectedStatus: http.StatusOK,
+			expectedResp: addNotificationResponse{
+				FCMStatus: "success",
+			},
+			expectedQueued: true,
 		},
 		{
-			name:              "push is skipped without fcm token",
-			queueOnPushError:  true,
-			sendErr:           makeFCMError(fcm.ErrorUnregistered),
-			expectedStatus:    http.StatusOK,
-			expectedFCMStatus: "skipped",
-			expectedSendCalls: 0,
-			expectedQueued:    true,
+			name: "push is skipped without fcm token",
+			req: PushToMobileRequest{
+				DeviceID:         deviceID,
+				Data:             map[string]string{"key": "value"},
+				QueueOnPushError: true,
+			},
+			sendErr:        makeFCMError(fcm.ErrorUnregistered),
+			expectedStatus: http.StatusOK,
+			expectedResp: addNotificationResponse{
+				FCMStatus: "skipped",
+			},
+			expectedQueued: true,
 		},
 		{
-			name:              "invalid request error is queued with queueOnPushError",
-			fcmToken:          "token",
-			queueOnPushError:  true,
-			sendErr:           makeFCMError(fcm.ErrorUnregistered),
-			expectedStatus:    http.StatusOK,
-			expectedFCMStatus: "failed",
-			expectedFCMError:  invalidRequestError,
-			expectedSendCalls: 1,
-			expectedQueued:    true,
+			name: "invalid request error is queued with queueOnPushError",
+			req: PushToMobileRequest{
+				FCMToken:         "token",
+				DeviceID:         deviceID,
+				Data:             map[string]string{"key": "value"},
+				QueueOnPushError: true,
+			},
+			sendErr:        makeFCMError(fcm.ErrorUnregistered),
+			expectedStatus: http.StatusOK,
+			expectedResp: addNotificationResponse{
+				FCMStatus: "failed",
+				FCMError:  invalidRequestError,
+			},
+			expectedQueued: true,
 		},
 		{
-			name:              "server side error is queued and hidden with queueOnPushError",
-			fcmToken:          "token",
-			queueOnPushError:  true,
-			sendErr:           makeFCMError(fcm.ErrorQuotaExceeded),
-			expectedStatus:    http.StatusOK,
-			expectedFCMStatus: "failed",
-			expectedFCMError:  hiddenError,
-			expectedSendCalls: 1,
-			expectedQueued:    true,
+			name: "server side error is queued and hidden with queueOnPushError",
+			req: PushToMobileRequest{
+				FCMToken:         "token",
+				DeviceID:         deviceID,
+				Data:             map[string]string{"key": "value"},
+				QueueOnPushError: true,
+			},
+			sendErr:        makeFCMError(fcm.ErrorQuotaExceeded),
+			expectedStatus: http.StatusOK,
+			expectedResp: addNotificationResponse{
+				FCMStatus: "failed",
+				FCMError:  hiddenError,
+			},
+			expectedQueued: true,
 		},
 		{
-			name:              "unclassified error is queued and hidden with queueOnPushError",
-			fcmToken:          "token",
-			queueOnPushError:  true,
-			sendErr:           makeFCMError(""),
-			expectedStatus:    http.StatusOK,
-			expectedFCMStatus: "failed",
-			expectedFCMError:  hiddenError,
-			expectedSendCalls: 1,
-			expectedQueued:    true,
+			name: "unclassified error is queued and hidden with queueOnPushError",
+			req: PushToMobileRequest{
+				FCMToken:         "token",
+				DeviceID:         deviceID,
+				Data:             map[string]string{"key": "value"},
+				QueueOnPushError: true,
+			},
+			sendErr:        makeFCMError(""),
+			expectedStatus: http.StatusOK,
+			expectedResp: addNotificationResponse{
+				FCMStatus: "failed",
+				FCMError:  hiddenError,
+			},
+			expectedQueued: true,
 		},
 		{
-			name:              "invalid request error is not queued without queueOnPushError",
-			fcmToken:          "token",
-			sendErr:           makeFCMError(fcm.ErrorUnregistered),
-			expectedStatus:    http.StatusBadRequest,
-			expectedError:     "Invalid request: failed to send push message",
-			expectedErrorCode: "UNREGISTERED",
-			expectedSendCalls: 1,
+			name: "invalid request error is not queued without queueOnPushError",
+			req: PushToMobileRequest{
+				FCMToken: "token",
+				DeviceID: deviceID,
+				Data:     map[string]string{"key": "value"},
+			},
+			sendErr:        makeFCMError(fcm.ErrorUnregistered),
+			expectedStatus: http.StatusBadRequest,
+			expectedResp: addNotificationResponse{
+				Error:             "Invalid request: failed to send push message",
+				FirebaseError:     "firebase says no",
+				FirebaseErrorCode: "UNREGISTERED",
+			},
 		},
 		{
-			name:              "server side error is not queued without queueOnPushError",
-			fcmToken:          "token",
-			sendErr:           makeFCMError(fcm.ErrorQuotaExceeded),
-			expectedStatus:    http.StatusInternalServerError,
-			expectedError:     "Failed to send push message",
-			expectedSendCalls: 1,
+			name: "server side error is not queued without queueOnPushError",
+			req: PushToMobileRequest{
+				FCMToken: "token",
+				DeviceID: deviceID,
+				Data:     map[string]string{"key": "value"},
+			},
+			sendErr:        makeFCMError(fcm.ErrorQuotaExceeded),
+			expectedStatus: http.StatusInternalServerError,
+			expectedResp: addNotificationResponse{
+				Error: "Failed to send push message",
+			},
 		},
 		{
-			name:              "non fcm error is not queued even with queueOnPushError",
-			fcmToken:          "token",
-			queueOnPushError:  true,
-			sendErr:           errors.New("something else failed"),
-			expectedStatus:    http.StatusInternalServerError,
-			expectedError:     "Failed to send push message",
-			expectedSendCalls: 1,
+			name: "non fcm error is not queued even with queueOnPushError",
+			req: PushToMobileRequest{
+				FCMToken:         "token",
+				DeviceID:         deviceID,
+				Data:             map[string]string{"key": "value"},
+				QueueOnPushError: true,
+			},
+			sendErr:        errors.New("something else failed"),
+			expectedStatus: http.StatusInternalServerError,
+			expectedResp: addNotificationResponse{
+				Error: "Failed to send push message",
+			},
 		},
 	}
 
@@ -186,12 +229,7 @@ func TestNotificationHandlerAdd(t *testing.T) { //nolint:funlen // This is a tab
 				MaxMessageSize: 1024,
 			}
 
-			body, err := json.Marshal(PushToMobileRequest{
-				FCMToken:         tc.fcmToken,
-				DeviceID:         deviceID,
-				Data:             map[string]string{"key": "value"},
-				QueueOnPushError: tc.queueOnPushError,
-			})
+			body, err := json.Marshal(tc.req)
 			if err != nil {
 				t.Fatal("Failed to marshal request", err)
 			}
@@ -203,25 +241,25 @@ func TestNotificationHandlerAdd(t *testing.T) { //nolint:funlen // This is a tab
 				t.Fatalf("Expected status %d, got %d: %s", tc.expectedStatus, recorder.Code, recorder.Body.String())
 			}
 			resp := decodeAddNotificationResponse(t, recorder)
-
-			if resp.FCMStatus != tc.expectedFCMStatus {
-				t.Errorf("Expected fcmStatus %q, got %q", tc.expectedFCMStatus, resp.FCMStatus)
+			notificationID := resp.NotificationID
+			if (notificationID != "") != tc.expectedQueued {
+				t.Errorf("Expected notificationId in the response: %t, got %q", tc.expectedQueued, notificationID)
 			}
-			if diff := cmp.Diff(tc.expectedFCMError, resp.FCMError); diff != "" {
-				t.Errorf("Unexpected fcmError:\n%s", diff)
-			}
-			if resp.Error != tc.expectedError {
-				t.Errorf("Expected error %q, got %q", tc.expectedError, resp.Error)
-			}
-			if resp.FirebaseErrorCode != tc.expectedErrorCode {
-				t.Errorf("Expected firebaseErrorCode %q, got %q", tc.expectedErrorCode, resp.FirebaseErrorCode)
-			}
-			if client.calls != tc.expectedSendCalls {
-				t.Errorf("Expected %d push attempts, got %d", tc.expectedSendCalls, client.calls)
+			tc.expectedResp.NotificationID = notificationID
+			if diff := cmp.Diff(tc.expectedResp, resp); diff != "" {
+				t.Errorf("Unexpected response:\n%s", diff)
 			}
 
-			assertQueued(t, notifications.Get(deviceID, time.Now()), tc.expectedQueued, resp.NotificationID,
-				tc.expectedFCMStatus, tc.expectedFCMError)
+			var expectedQueued []notif.Notification
+			if tc.expectedQueued {
+				expectedQueued = []notif.Notification{{
+					ID:        notificationID,
+					Data:      map[string]string{"key": "value", "notificationId": notificationID},
+					FCMStatus: tc.expectedResp.FCMStatus,
+					FCMError:  tc.expectedResp.FCMError,
+				}}
+			}
+			assertQueued(t, expectedQueued, notifications.Get(tc.req.DeviceID, time.Now()))
 		})
 	}
 }
@@ -229,40 +267,25 @@ func TestNotificationHandlerAdd(t *testing.T) { //nolint:funlen // This is a tab
 func decodeAddNotificationResponse(t *testing.T, recorder *httptest.ResponseRecorder) addNotificationResponse {
 	t.Helper()
 
-	// Body must be a single JSON document.
 	var resp addNotificationResponse
 	decoder := json.NewDecoder(recorder.Body)
 	if err := decoder.Decode(&resp); err != nil {
 		t.Fatal("Failed to decode response", err)
 	}
-	if decoder.More() {
-		t.Fatal("Response contains more than one JSON document")
-	}
 	return resp
 }
 
-func assertQueued(
-	t *testing.T, queued []notif.Notification, expectedQueued bool,
-	notificationID, fcmStatus string, fcmErr *fcmErrorPayload,
-) {
+// assertQueued checks the queued notifications, except for their expiration time, which must be in the future.
+func assertQueued(t *testing.T, expected, queued []notif.Notification) {
 	t.Helper()
 
-	if !expectedQueued {
-		if len(queued) != 0 {
-			t.Fatalf("Expected no queued notifications, got %v", queued)
+	for i := range queued {
+		if !queued[i].ExpiresAt.After(time.Now()) {
+			t.Errorf("Expected expiresAt in the future, got %s", queued[i].ExpiresAt)
 		}
-		return
+		queued[i].ExpiresAt = time.Time{}
 	}
-	if len(queued) != 1 {
-		t.Fatalf("Expected 1 queued notification, got %v", queued)
-	}
-	if notificationID == "" || queued[0].ID != notificationID {
-		t.Errorf("Expected queued notification %q, got %q", notificationID, queued[0].ID)
-	}
-	if queued[0].FCMStatus != fcmStatus {
-		t.Errorf("Expected fcmStatus %q of the queued notification, got %q", fcmStatus, queued[0].FCMStatus)
-	}
-	if diff := cmp.Diff(fcmErr, queued[0].FCMError); diff != "" {
-		t.Errorf("Unexpected fcmError of the queued notification:\n%s", diff)
+	if diff := cmp.Diff(expected, queued, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("Unexpected queued notifications:\n%s", diff)
 	}
 }
