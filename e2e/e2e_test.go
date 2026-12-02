@@ -148,24 +148,15 @@ func TestNotifications(t *testing.T) {
 		name              string
 		fcmToken          string
 		expectedFCMStatus string
-		// expectedData is the data of the queued notification.
-		// If server sends a push message, it adds the notification id to the data.
-		expectedData func(notificationID string) map[string]string
 	}{
 		{
 			name:              "without fcm token",
 			expectedFCMStatus: "skipped",
-			expectedData: func(string) map[string]string {
-				return map[string]string{"key": "value"}
-			},
 		},
 		{
 			name:              "with fcm token",
 			fcmToken:          "fcm-token",
 			expectedFCMStatus: "success",
-			expectedData: func(notificationID string) map[string]string {
-				return map[string]string{"key": "value", "notificationId": notificationID}
-			},
 		},
 	}
 
@@ -173,15 +164,13 @@ func TestNotifications(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			testNotification(t, tc.fcmToken, tc.expectedFCMStatus, tc.expectedData)
+			testNotification(t, tc.fcmToken, tc.expectedFCMStatus)
 		})
 	}
 }
 
 // testNotification creates a notification, checks all fields of the responses, and deletes the notification.
-func testNotification(
-	t *testing.T, fcmToken, expectedFCMStatus string, expectedData func(notificationID string) map[string]string,
-) {
+func testNotification(t *testing.T, fcmToken, expectedFCMStatus string) {
 	t.Helper()
 
 	deviceID := uuid.NewString()
@@ -205,8 +194,9 @@ func testNotification(
 	}
 	expectedResult := []notification{
 		{
-			ID:        created.NotificationID,
-			Data:      expectedData(created.NotificationID),
+			ID: created.NotificationID,
+			// The server adds the notification id to the data, whether or not it sends a push message.
+			Data:      map[string]string{"key": "value", "notificationId": created.NotificationID},
 			ExpiresAt: notifs[0].ExpiresAt,
 			FCMStatus: expectedFCMStatus,
 		},
