@@ -38,6 +38,17 @@ type Notification struct {
 	ID        string            `json:"id,omitempty"`
 	Data      map[string]string `json:"data,omitempty"`
 	ExpiresAt time.Time         `json:"expiresAt"`
+	// FCMStatus tells whether the push message for the notification was sent: "success", "skipped" or "failed".
+	FCMStatus string `json:"fcmStatus,omitempty"`
+	// FCMError is set if the notification was queued even though sending its push message failed.
+	FCMError *FCMError `json:"fcmError,omitempty"`
+}
+
+// FCMError describes a failed push message.
+type FCMError struct {
+	Error             string `json:"error"`
+	FirebaseError     string `json:"firebaseError"`
+	FirebaseErrorCode string `json:"firebaseErrorCode"`
 }
 
 // Service stores notifications in memory.
