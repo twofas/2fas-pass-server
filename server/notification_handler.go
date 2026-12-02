@@ -93,7 +93,7 @@ func newNotification(req PushToMobileRequest) notif.Notification {
 	data["notificationId"] = notificationID
 	n := notif.Notification{
 		ID:   notificationID,
-		Data: req.Data,
+		Data: data,
 	}
 	return n
 }
