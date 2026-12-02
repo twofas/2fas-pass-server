@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"time"
 
@@ -63,10 +64,8 @@ func (h *NotificationHandler) Add(writer http.ResponseWriter, request *http.Requ
 		return
 	}
 
-	n := notif.Notification{
-		ID:   uuid.NewString(),
-		Data: req.Data,
-	}
+	n := newNotification(req)
+
 	if req.FCMToken == "" {
 		// The client didn't ask for a push message.
 		n.FCMStatus = fcmStatusSkipped
@@ -75,7 +74,7 @@ func (h *NotificationHandler) Add(writer http.ResponseWriter, request *http.Requ
 		return
 	}
 
-	msg, err := makeMessage(req, n.ID)
+	msg, err := makeMessage(req.FCMTargetType, req.FCMToken, n.Data)
 	if err != nil {
 		writeError(h.Logger, writer, http.StatusBadRequest, err.Error())
 		return
@@ -86,6 +85,17 @@ func (h *NotificationHandler) Add(writer http.ResponseWriter, request *http.Requ
 	} else {
 		h.sendPush(writer, req.DeviceID, n, msg) //nolint:contextcheck // See send.
 	}
+}
+
+func newNotification(req PushToMobileRequest) notif.Notification {
+	notificationID := uuid.NewString()
+	data := maps.Clone(req.Data)
+	data["notificationId"] = notificationID
+	n := notif.Notification{
+		ID:   notificationID,
+		Data: req.Data,
+	}
+	return n
 }
 
 // sendPush sends the push message and enqueues the notification.
@@ -203,15 +213,13 @@ func (h *NotificationHandler) Delete(w http.ResponseWriter, req *http.Request) {
 	}
 }
 
-func makeMessage(req PushToMobileRequest, notificationID string) (*messaging.Message, error) {
+func makeMessage(fcmtTargetType, fmtToken string, data map[string]string) (*messaging.Message, error) {
 	tokenPushNotificationTTL := time.Minute * 3
-	data := req.Data
-	data["notificationId"] = notificationID
 
-	switch req.FCMTargetType {
+	switch fcmtTargetType {
 	case "android", "": // as Android as the default value for the field FCMTargetType.
 		return &messaging.Message{
-			Token: req.FCMToken, //nolint:staticcheck // Token is still supported.
+			Token: fmtToken, //nolint:staticcheck // Token is still supported.
 			Android: &messaging.AndroidConfig{
 				Data: data,
 				TTL:  &tokenPushNotificationTTL,
@@ -237,10 +245,10 @@ func makeMessage(req PushToMobileRequest, notificationID string) (*messaging.Mes
 					CustomData: adaptDataForIOS(data),
 				},
 			},
-			Token: req.FCMToken, //nolint:staticcheck // Token is still supported.
+			Token: fmtToken, //nolint:staticcheck // Token is still supported.
 		}, nil
 	default:
-		return nil, fmt.Errorf("unknown fcm target type: %q", req.FCMTargetType)
+		return nil, fmt.Errorf("unknown fcm target type: %q", fcmtTargetType)
 	}
 }
 
