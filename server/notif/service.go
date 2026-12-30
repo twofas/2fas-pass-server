@@ -38,7 +38,8 @@ type Notification struct {
 	ID        string            `json:"id,omitempty"`
 	Data      map[string]string `json:"data,omitempty"`
 	ExpiresAt time.Time         `json:"expiresAt"`
-	// FCMStatus tells whether the push message for the notification was sent: "success", "skipped" or "failed".
+	// FCMStatus tells whether the push message for the notification was sent:
+	// "pending", "success", "skipped" or "failed".
 	FCMStatus string `json:"fcmStatus,omitempty"`
 	// FCMError is set if the notification was queued even though sending its push message failed.
 	FCMError *FCMError `json:"fcmError,omitempty"`
@@ -100,6 +101,32 @@ func (s *Service) Delete(deviceID, notificationID string) bool {
 
 	d := v.Value()
 	return d.deleteNotification(notificationID)
+}
+
+// UpdateFCMStatus sets the result of the push message of a queued notification.
+// The notification keeps its place in the queue and its expiration time.
+// It does nothing and returns false if the notification isn't queued, for example because it was deleted.
+func (s *Service) UpdateFCMStatus(deviceID, notificationID, status string, fcmErr *FCMError) bool {
+	v := s.m.Get(deviceID)
+	if v == nil {
+		return false
+	}
+	return v.Value().updateFCMStatus(notificationID, status, fcmErr)
+}
+
+func (d *device) updateFCMStatus(id, status string, fcmErr *FCMError) bool {
+	d.Mtx.Lock()
+	defer d.Mtx.Unlock()
+
+	i := slices.IndexFunc(d.Notifications, func(n Notification) bool {
+		return n.ID == id
+	})
+	if i == -1 {
+		return false
+	}
+	d.Notifications[i].FCMStatus = status
+	d.Notifications[i].FCMError = fcmErr
+	return true
 }
 
 func (d *device) deleteNotification(id string) bool {

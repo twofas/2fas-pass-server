@@ -283,3 +283,48 @@ func TestConcurrencyAddListDelete(t *testing.T) {
 		}
 	}
 }
+
+func TestUpdateFCMStatusChangesOnlyStatus(t *testing.T) {
+	t.Parallel()
+
+	expiresAt := time.Now().Add(time.Minute)
+	fcmErr := &FCMError{Error: "push failed"}
+	s := New()
+	s.Add("device", Notification{ID: "1", ExpiresAt: expiresAt, FCMStatus: "pending"}, time.Minute)
+	s.Add("device", Notification{ID: "2", ExpiresAt: expiresAt, FCMStatus: "pending"}, time.Minute)
+
+	if !s.UpdateFCMStatus("device", "1", "failed", fcmErr) {
+		t.Error("Expected the notification to be updated")
+	}
+
+	expected := []Notification{
+		{ID: "1", ExpiresAt: expiresAt, FCMStatus: "failed", FCMError: fcmErr},
+		{ID: "2", ExpiresAt: expiresAt, FCMStatus: "pending"},
+	}
+	if diff := cmp.Diff(expected, s.Get("device", time.Now())); diff != "" {
+		t.Errorf("Unexpected notifications:\n%s", diff)
+	}
+}
+
+func TestUpdateFCMStatusSkipsDeletedNotification(t *testing.T) {
+	t.Parallel()
+
+	s := New()
+	s.Add("device", Notification{ID: "1", ExpiresAt: time.Now().Add(time.Minute)}, time.Minute)
+	s.Delete("device", "1")
+
+	if s.UpdateFCMStatus("device", "1", "success", nil) {
+		t.Error("Expected the update to be skipped")
+	}
+	if queued := s.Get("device", time.Now()); len(queued) != 0 {
+		t.Errorf("Expected no notifications, got %v", queued)
+	}
+}
+
+func TestUpdateFCMStatusSkipsUnknownDevice(t *testing.T) {
+	t.Parallel()
+
+	if New().UpdateFCMStatus("device", "1", "success", nil) {
+		t.Error("Expected the update to be skipped")
+	}
+}
