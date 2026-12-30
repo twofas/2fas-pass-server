@@ -35,6 +35,7 @@ type NotificationHandler struct {
 }
 
 const (
+	fcmStatusPending = "pending"
 	fcmStatusSuccess = "success"
 	fcmStatusSkipped = "skipped"
 	fcmStatusFailed  = "failed"
@@ -81,7 +82,7 @@ func (h *NotificationHandler) Add(writer http.ResponseWriter, request *http.Requ
 	}
 
 	if req.QueueOnPushError {
-		h.sendPushAndEnqueueOnError(writer, req.DeviceID, n, msg) //nolint:contextcheck // See send.
+		h.enqueueAndSendPush(writer, req.DeviceID, n, msg) //nolint:contextcheck // See send.
 	} else {
 		h.sendPush(writer, req.DeviceID, n, msg) //nolint:contextcheck // See send.
 	}
@@ -112,34 +113,35 @@ func (h *NotificationHandler) sendPush(
 	h.writeAddResponse(writer, n)
 }
 
-// sendPushAndEnqueueOnError sends the push message and enqueues the notification,
-// even if Firebase refused the push message. The client learns about the failed push from the response.
-func (h *NotificationHandler) sendPushAndEnqueueOnError(
+// enqueueAndSendPush enqueues the notification as pending, sends the push message,
+// and updates the queued notification with the result.
+// The notification stays queued even if Firebase refused the push message.
+// The client learns about the failed push from the response.
+func (h *NotificationHandler) enqueueAndSendPush(
 	writer http.ResponseWriter, deviceID string, n notif.Notification, msg *messaging.Message,
 ) {
-	err := h.send(msg)
-	if err != nil {
-		h.handlePushError(writer, deviceID, n, err)
-		return
-	}
-
-	n.FCMStatus = fcmStatusSuccess
+	n.FCMStatus = fcmStatusPending
 	h.enqueue(deviceID, n)
-	h.writeAddResponse(writer, n)
-}
 
-func (h *NotificationHandler) handlePushError(
-	writer http.ResponseWriter, deviceID string, n notif.Notification, err error,
-) {
+	err := h.send(msg)
 	var fcmErr fcm.Error
-	if !errors.As(err, &fcmErr) {
+	switch {
+	case err == nil:
+		n.FCMStatus = fcmStatusSuccess
+	case errors.As(err, &fcmErr):
+		n.FCMStatus = fcmStatusFailed
+		n.FCMError = new(makeFCMErrorPayload(h.Logger, err, fcmErr))
+	default:
+		// The client gets an error, so the notification must not stay queued.
+		h.Notifications.Delete(deviceID, n.ID)
 		writeFCMError(h.Logger, writer, err)
 		return
 	}
 
-	n.FCMStatus = fcmStatusFailed
-	n.FCMError = new(makeFCMErrorPayload(h.Logger, err, fcmErr))
-	h.enqueue(deviceID, n)
+	if !h.Notifications.UpdateFCMStatus(deviceID, n.ID, n.FCMStatus, n.FCMError) {
+		h.Logger.Debug("Skipped the update of the push status, because the notification is no longer queued",
+			slog.String("notification_id", n.ID))
+	}
 	h.writeAddResponse(writer, n)
 }
 

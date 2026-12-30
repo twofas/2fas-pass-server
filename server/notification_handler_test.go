@@ -28,9 +28,14 @@ import (
 
 type stubFCMClient struct {
 	err error
+	// onSend is called while the push message is being sent, if it is set.
+	onSend func(*messaging.Message)
 }
 
-func (c *stubFCMClient) Send(context.Context, *messaging.Message) (fcm.Response, error) {
+func (c *stubFCMClient) Send(_ context.Context, msg *messaging.Message) (fcm.Response, error) {
+	if c.onSend != nil {
+		c.onSend(msg)
+	}
 	if c.err != nil {
 		return "", c.err
 	}
@@ -262,6 +267,120 @@ func TestNotificationHandlerAdd(t *testing.T) { //nolint:funlen // This is a tab
 			assertQueued(t, expectedQueued, notifications.Get(tc.req.DeviceID, time.Now()))
 		})
 	}
+}
+
+// TestNotificationHandlerAddDuringPush checks what is queued while the push message is being sent.
+func TestNotificationHandlerAddDuringPush(t *testing.T) { //nolint:funlen // This is a table test.
+	t.Parallel()
+
+	const deviceID = "device-1"
+
+	tests := []struct {
+		name             string
+		queueOnPushError bool
+		sendErr          error
+		// deleteDuringPush deletes the notification before the push message is sent.
+		deleteDuringPush bool
+
+		// expectedDuringPush are the statuses of the notifications queued during the push.
+		expectedDuringPush []string
+		expectedStatus     string
+		// expectedAfterPush are the statuses of the notifications queued after the push.
+		expectedAfterPush []string
+	}{
+		{
+			name:               "notification is pending until push succeeds",
+			queueOnPushError:   true,
+			expectedDuringPush: []string{"pending"},
+			expectedStatus:     "success",
+			expectedAfterPush:  []string{"success"},
+		},
+		{
+			name:               "notification is pending until push fails",
+			queueOnPushError:   true,
+			sendErr:            makeFCMError(fcm.ErrorUnregistered),
+			expectedDuringPush: []string{"pending"},
+			expectedStatus:     "failed",
+			expectedAfterPush:  []string{"failed"},
+		},
+		{
+			name:               "deleted notification is not queued again when push succeeds",
+			queueOnPushError:   true,
+			deleteDuringPush:   true,
+			expectedDuringPush: []string{"pending"},
+			expectedStatus:     "success",
+		},
+		{
+			name:               "deleted notification is not queued again when push fails",
+			queueOnPushError:   true,
+			sendErr:            makeFCMError(fcm.ErrorUnregistered),
+			deleteDuringPush:   true,
+			expectedDuringPush: []string{"pending"},
+			expectedStatus:     "failed",
+		},
+		{
+			name:              "notification is queued after push without queueOnPushError",
+			expectedStatus:    "success",
+			expectedAfterPush: []string{"success"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			notifications := notif.New()
+			var duringPush []notif.Notification
+			client := &stubFCMClient{err: tc.sendErr, onSend: func(msg *messaging.Message) {
+				duringPush = notifications.Get(deviceID, time.Now())
+				if tc.deleteDuringPush && !notifications.Delete(deviceID, msg.Android.Data["notificationId"]) {
+					t.Error("Expected the notification to be queued during the push")
+				}
+			}}
+			h := &NotificationHandler{
+				Logger:         slog.New(slog.DiscardHandler),
+				FCMClient:      client,
+				Notifications:  notifications,
+				TTL:            time.Minute,
+				MaxMessageSize: 1024,
+			}
+
+			body, err := json.Marshal(PushToMobileRequest{
+				FCMToken:         "token",
+				DeviceID:         deviceID,
+				Data:             map[string]string{"key": "value"},
+				QueueOnPushError: tc.queueOnPushError,
+			})
+			if err != nil {
+				t.Fatal("Failed to marshal request", err)
+			}
+			recorder := httptest.NewRecorder()
+			h.Add(recorder, httptest.NewRequestWithContext(
+				t.Context(), http.MethodPost, "/notifications", strings.NewReader(string(body))))
+
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("Expected status 200, got %d: %s", recorder.Code, recorder.Body.String())
+			}
+			if resp := decodeAddNotificationResponse(t, recorder); resp.FCMStatus != tc.expectedStatus {
+				t.Errorf("Expected fcmStatus %q in the response, got %q", tc.expectedStatus, resp.FCMStatus)
+			}
+			if diff := cmp.Diff(tc.expectedDuringPush, fcmStatuses(duringPush), cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("Unexpected statuses during the push:\n%s", diff)
+			}
+			afterPush := notifications.Get(deviceID, time.Now())
+			if diff := cmp.Diff(tc.expectedAfterPush, fcmStatuses(afterPush), cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("Unexpected statuses after the push:\n%s", diff)
+			}
+		})
+	}
+}
+
+func fcmStatuses(notifications []notif.Notification) []string {
+	statuses := make([]string, 0, len(notifications))
+	for _, n := range notifications {
+		statuses = append(statuses, n.FCMStatus)
+	}
+	return statuses
 }
 
 func decodeAddNotificationResponse(t *testing.T, recorder *httptest.ResponseRecorder) addNotificationResponse {
