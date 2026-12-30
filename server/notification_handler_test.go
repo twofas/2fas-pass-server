@@ -288,12 +288,12 @@ func TestNotificationIsDeletedDuringPush(t *testing.T) {
 	resp := addWithPush(t, notifications, func(notificationID string) {
 		notifications.Delete(testDeviceID, notificationID)
 	})
+	if resp.FCMStatus != "success" {
+		t.Errorf("Expected fcmStatus success in the response, got %q", resp.FCMStatus)
+	}
 
 	if queued := notifications.Get(testDeviceID, time.Now()); len(queued) != 0 {
 		t.Errorf("Expected no queued notifications, got %v", queued)
-	}
-	if resp.FCMStatus != "success" {
-		t.Errorf("Expected fcmStatus success in the response, got %q", resp.FCMStatus)
 	}
 }
 
