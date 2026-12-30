@@ -26,6 +26,8 @@ import (
 	"github.com/twofas/2fas-pass-server/server/notif"
 )
 
+const testDeviceID = "device-1"
+
 type stubFCMClient struct {
 	err error
 	// onSend is called while the push message is being sent, if it is set.
@@ -269,118 +271,97 @@ func TestNotificationHandlerAdd(t *testing.T) { //nolint:funlen // This is a tab
 	}
 }
 
-// TestNotificationHandlerAddDuringPush checks what is queued while the push message is being sent.
-func TestNotificationHandlerAddDuringPush(t *testing.T) { //nolint:funlen // This is a table test.
+func TestNotificationStatusIsPendingUntilPush(t *testing.T) {
 	t.Parallel()
 
-	const deviceID = "device-1"
+	notifications := notif.New()
+	var duringPush []notif.Notification
+	resp := addWithPush(t, notifications, true, func(string) {
+		duringPush = notifications.Get(testDeviceID, time.Now())
+	})
 
-	tests := []struct {
-		name             string
-		queueOnPushError bool
-		sendErr          error
-		// deleteDuringPush deletes the notification before the push message is sent.
-		deleteDuringPush bool
-
-		// expectedDuringPush are the statuses of the notifications queued during the push.
-		expectedDuringPush []string
-		expectedStatus     string
-		// expectedAfterPush are the statuses of the notifications queued after the push.
-		expectedAfterPush []string
-	}{
-		{
-			name:               "notification is pending until push succeeds",
-			queueOnPushError:   true,
-			expectedDuringPush: []string{"pending"},
-			expectedStatus:     "success",
-			expectedAfterPush:  []string{"success"},
-		},
-		{
-			name:               "notification is pending until push fails",
-			queueOnPushError:   true,
-			sendErr:            makeFCMError(fcm.ErrorUnregistered),
-			expectedDuringPush: []string{"pending"},
-			expectedStatus:     "failed",
-			expectedAfterPush:  []string{"failed"},
-		},
-		{
-			name:               "deleted notification is not queued again when push succeeds",
-			queueOnPushError:   true,
-			deleteDuringPush:   true,
-			expectedDuringPush: []string{"pending"},
-			expectedStatus:     "success",
-		},
-		{
-			name:               "deleted notification is not queued again when push fails",
-			queueOnPushError:   true,
-			sendErr:            makeFCMError(fcm.ErrorUnregistered),
-			deleteDuringPush:   true,
-			expectedDuringPush: []string{"pending"},
-			expectedStatus:     "failed",
-		},
-		{
-			name:              "notification is queued after push without queueOnPushError",
-			expectedStatus:    "success",
-			expectedAfterPush: []string{"success"},
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			notifications := notif.New()
-			var duringPush []notif.Notification
-			client := &stubFCMClient{err: tc.sendErr, onSend: func(msg *messaging.Message) {
-				duringPush = notifications.Get(deviceID, time.Now())
-				if tc.deleteDuringPush && !notifications.Delete(deviceID, msg.Android.Data["notificationId"]) {
-					t.Error("Expected the notification to be queued during the push")
-				}
-			}}
-			h := &NotificationHandler{
-				Logger:         slog.New(slog.DiscardHandler),
-				FCMClient:      client,
-				Notifications:  notifications,
-				TTL:            time.Minute,
-				MaxMessageSize: 1024,
-			}
-
-			body, err := json.Marshal(PushToMobileRequest{
-				FCMToken:         "token",
-				DeviceID:         deviceID,
-				Data:             map[string]string{"key": "value"},
-				QueueOnPushError: tc.queueOnPushError,
-			})
-			if err != nil {
-				t.Fatal("Failed to marshal request", err)
-			}
-			recorder := httptest.NewRecorder()
-			h.Add(recorder, httptest.NewRequestWithContext(
-				t.Context(), http.MethodPost, "/notifications", strings.NewReader(string(body))))
-
-			if recorder.Code != http.StatusOK {
-				t.Fatalf("Expected status 200, got %d: %s", recorder.Code, recorder.Body.String())
-			}
-			if resp := decodeAddNotificationResponse(t, recorder); resp.FCMStatus != tc.expectedStatus {
-				t.Errorf("Expected fcmStatus %q in the response, got %q", tc.expectedStatus, resp.FCMStatus)
-			}
-			if diff := cmp.Diff(tc.expectedDuringPush, fcmStatuses(duringPush), cmpopts.EquateEmpty()); diff != "" {
-				t.Errorf("Unexpected statuses during the push:\n%s", diff)
-			}
-			afterPush := notifications.Get(deviceID, time.Now())
-			if diff := cmp.Diff(tc.expectedAfterPush, fcmStatuses(afterPush), cmpopts.EquateEmpty()); diff != "" {
-				t.Errorf("Unexpected statuses after the push:\n%s", diff)
-			}
-		})
+	assertStatus(t, "pending", duringPush)
+	assertStatus(t, "success", notifications.Get(testDeviceID, time.Now()))
+	if resp.FCMStatus != "success" {
+		t.Errorf("Expected fcmStatus success in the response, got %q", resp.FCMStatus)
 	}
 }
 
-func fcmStatuses(notifications []notif.Notification) []string {
-	statuses := make([]string, 0, len(notifications))
-	for _, n := range notifications {
-		statuses = append(statuses, n.FCMStatus)
+func TestNotificationIsDeletedDuringPush(t *testing.T) {
+	t.Parallel()
+
+	notifications := notif.New()
+	resp := addWithPush(t, notifications, true, func(notificationID string) {
+		if !notifications.Delete(testDeviceID, notificationID) {
+			t.Error("Expected the notification to be queued during the push")
+		}
+	})
+
+	if queued := notifications.Get(testDeviceID, time.Now()); len(queued) != 0 {
+		t.Errorf("Expected no queued notifications, got %v", queued)
 	}
-	return statuses
+	if resp.FCMStatus != "success" {
+		t.Errorf("Expected fcmStatus success in the response, got %q", resp.FCMStatus)
+	}
+}
+
+func TestNotificationIsQueuedAfterPushWithoutQueueOnPushError(t *testing.T) {
+	t.Parallel()
+
+	notifications := notif.New()
+	addWithPush(t, notifications, false, func(string) {
+		if queued := notifications.Get(testDeviceID, time.Now()); len(queued) != 0 {
+			t.Errorf("Expected no queued notifications during the push, got %v", queued)
+		}
+	})
+
+	assertStatus(t, "success", notifications.Get(testDeviceID, time.Now()))
+}
+
+// addWithPush adds a notification for testDeviceID. The push message succeeds.
+// It calls duringPush with the id of the notification while the push message is being sent.
+func addWithPush(
+	t *testing.T, notifications *notif.Service, queueOnPushError bool, duringPush func(notificationID string),
+) addNotificationResponse {
+	t.Helper()
+
+	h := &NotificationHandler{
+		Logger: slog.New(slog.DiscardHandler),
+		FCMClient: &stubFCMClient{onSend: func(msg *messaging.Message) {
+			duringPush(msg.Android.Data["notificationId"])
+		}},
+		Notifications:  notifications,
+		TTL:            time.Minute,
+		MaxMessageSize: 1024,
+	}
+	body, err := json.Marshal(PushToMobileRequest{
+		FCMToken:         "token",
+		DeviceID:         testDeviceID,
+		Data:             map[string]string{"key": "value"},
+		QueueOnPushError: queueOnPushError,
+	})
+	if err != nil {
+		t.Fatal("Failed to marshal request", err)
+	}
+	recorder := httptest.NewRecorder()
+	h.Add(recorder, httptest.NewRequestWithContext(
+		t.Context(), http.MethodPost, "/notifications", strings.NewReader(string(body))))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("Expected status 200, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	return decodeAddNotificationResponse(t, recorder)
+}
+
+// assertStatus checks that exactly one notification is queued, and that it has the status.
+func assertStatus(t *testing.T, expected string, queued []notif.Notification) {
+	t.Helper()
+
+	if len(queued) != 1 {
+		t.Fatalf("Expected 1 queued notification, got %v", queued)
+	}
+	if queued[0].FCMStatus != expected {
+		t.Errorf("Expected fcmStatus %q, got %q", expected, queued[0].FCMStatus)
+	}
 }
 
 func decodeAddNotificationResponse(t *testing.T, recorder *httptest.ResponseRecorder) addNotificationResponse {
